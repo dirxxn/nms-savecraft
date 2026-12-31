@@ -357,7 +357,8 @@ def system_copies(live: Live, index: AssetIndex | None = None) -> list[Copy]:
                 model=None, cls=None, current=None, galaxy=row.galaxy, address=address,
                 facts={"system": list(row.system), "planets": list(row.planets),
                        "sources": list(row.sources), "inferred": row.inferred,
-                       "candidates": list(row.candidates), "first_seen": row.first_seen})
+                       "candidates": list(row.candidates), "first_seen": row.first_seen,
+                       "visit": row.visit})
             out.append(Copy(newest.place, newest.member.save_name,
                             newest.member.effective_timestamp, pid, row.galaxy, asset,
                             "visited"))

@@ -78,13 +78,17 @@ IN_OTHER = "it is in the slot's other save: copy it into the save that loads fir
 #: Where a clip the Assets page does not paste is pasted.
 PASTED_ON = {"corvette-design": "the Ship slots page", "items": "the Inventories page",
              "save": "the Saves page"}
+#: A visited system's action: its galaxy's map (gui.systemsmap).
+SHOW_ON_MAP = "Show on map"
 #: The bar's button and the right-click menus' entry.
 IMPORT_WORDS = "Import from a file..."
 COLUMNS = [("name", "Name", 170), ("loads", "(!)", 95), ("kind", "Kind", 100), ("type", "Type", 120), ("cls", "Class", 46),
            ("parts", "Parts", 56), ("save", "Save", 190), ("platform", "Platform", 70), ("galaxy", "Galaxy", 90),
-           # a visited system's (sort them by ... date of first visitation),
-           # shown while systems are listed
-           ("seen", "First seen", 90), ("copies", "Copies", 150)]
+           # a visited system's (sort them by ... date of first visitation) and its
+           # place in the order of arrivals, shown while systems are listed
+           ("visit", "Visit", 50), ("seen", "First seen", 90), ("copies", "Copies", 150)]
+#: The columns shown only while visited systems are listed.
+SYSTEM_COLUMNS = ("visit", "seen")
 HEADINGS = {cid: heading for cid, heading, _w in COLUMNS}
 #: How long typing in the Filter pauses before keys typed fast are listed (s).
 TYPING_PAUSE_S = 0.15
@@ -219,6 +223,14 @@ def first_seen(c) -> str:
     f = c.asset.facts if isinstance(c.asset.facts, dict) else {}
     seen = f.get("first_seen") if c.asset.kind == "system" else None
     return time.strftime("%Y-%m-%d", time.localtime(seen)) if seen else ""
+
+
+def visit_order(c) -> str:
+    """A visited system's place in the playthrough's arrivals (oldest first), as the list
+    shows it; "" for anything else, or a system no list of visits holds."""
+    f = c.asset.facts if isinstance(c.asset.facts, dict) else {}
+    visit = f.get("visit") if c.asset.kind == "system" else None
+    return str(visit) if visit else ""
 
 
 def column_of(tree, col: str) -> str:
@@ -704,9 +716,9 @@ class AssetsPage(ttk.Frame):
         vehicles = {s.place: (s.facts.vehicles or {}) for s in self.snap.live.saves}
         lists: dict[tuple, list] = {}       # (place, list in the save) -> (place in it, row)
         visible = self._visible()
-        # First seen while visited systems are listed, and only then
-        want = [cid for cid, _h, _w in COLUMNS
-                if cid != "seen" or any(c.asset.kind == "system" for c in visible)]
+        # Visit and First seen while visited systems are listed, and only then
+        systems = any(c.asset.kind == "system" for c in visible)
+        want = [cid for cid, _h, _w in COLUMNS if cid not in SYSTEM_COLUMNS or systems]
         if _shown_ids(self.tree) != want:
             self.tree["displaycolumns"] = want
         self._memo = {}                     # each row's facts worked out once (cells and tags)
@@ -844,7 +856,7 @@ class AssetsPage(ttk.Frame):
                 "parts": parts_text(c.asset),
                 "save": self.snap.save_label(c.place, c.save_name, c.asset.context),
                 "platform": present.platform_name(c.place), "galaxy": present.galaxy_text(data, c.galaxy),
-                "seen": first_seen(c),
+                "visit": visit_order(c), "seen": first_seen(c),
                 "copies": present.copies_short(self.snap.index, c),
                 "loads": loads}
 
@@ -1632,11 +1644,14 @@ class AssetsPage(ttk.Frame):
                      itemactions.Action("Copy to another save...",
                                         lambda: actions.copy_this_settlement(self.app, c),
                                         changes=True)]]
-        if c.asset.kind == "system":        # wake in its station; copy it (U30)
+        if c.asset.kind == "system":        # wake in its station; copy it (U30); its map
             return [where, [itemactions.go_to_system(self.app, c),
                      itemactions.Action("Copy to another save...",
                                         lambda: actions.copy_to(self.app, c),
-                                        itemactions.copy_to_why(self.app, c), True)]]
+                                        itemactions.copy_to_why(self.app, c), True)],
+                    [itemactions.Action(SHOW_ON_MAP, lambda: self.show_on_map(c),
+                                        "" if c.galaxy is not None else
+                                        itemactions.NO_GALAXY_SAID)]]
         if c.asset.kind in ("beacon", "geobay"):    # Go there (2026-11-28)
             # and Remove... (need 52), as itemactions.of_asset makes it
             # (Go there alone here hid it from the card and the menu)
@@ -1650,6 +1665,24 @@ class AssetsPage(ttk.Frame):
             return [fixes] if fixes else []
         groups = itemactions.of_asset(self.app, c, here="assets")
         return [fixes, *groups] if fixes else groups
+
+    def show_on_map(self, c: Copy):
+        """The Systems map at ``c``'s galaxy (a visited system), ``c`` told: every system of
+        its playthrough the page lists, the vault's versions too."""
+        from . import systemsmap as mapwindow
+        data = getattr(self.snap, "data", None)
+        copies = [x for x in self._egg_issues()[2] if x.asset.kind == "system"]
+        rows = mapwindow.systems_of(copies, c.playthrough)
+        names = {}
+        for x in copies:
+            f = x.asset.facts if isinstance(x.asset.facts, dict) else {}
+            if x.playthrough == c.playthrough and not x.asset.name and f.get("system"):
+                made = present.generated_name(x, data)
+                if made:
+                    names[(x.galaxy, tuple(f["system"]))] = made
+        system = c.asset.facts.get("system") if isinstance(c.asset.facts, dict) else None
+        picked = (c.galaxy, tuple(system)) if system else None
+        return mapwindow.open_map(self.app, rows, c.galaxy, names, picked)
 
     def _open_selected(self) -> None:
         sel = self.tree.selection()

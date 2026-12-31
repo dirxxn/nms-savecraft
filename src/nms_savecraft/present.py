@@ -494,6 +494,9 @@ def facts(copy: Copy, data: GameData | None, lives_in: str = "",
         rows.append(("Planets visited", ", ".join(map(str, planets)) if planets else "none known"))
         if f.get("inferred"):
             rows.append(("Galaxy", "the one of the visit after it (the save does not say)"))
+        if f.get("visit"):
+            rows.append(("Visit", f"{f['visit']:,} (its place in the arrivals the saves list, "
+                                  "oldest first)"))
         if f.get("first_seen"):
             rows.append(("First seen", time.strftime("%Y-%m-%d", time.localtime(
                 f["first_seen"]))))

@@ -130,7 +130,7 @@ def test_a_system_s_card_offers_copy_to_another_save(app):  # noqa: F811
     place = snap.live.saves[0].place
     c = assets.Copy(place, "First", 1, 1, 0, _system(), "visited")
     texts = [a.text for group in page.actions_of(c) for a in group]
-    assert texts == ["Copy location", "Go there", "Copy to another save..."]
+    assert texts == ["Copy location", "Go there", "Copy to another save...", "Show on map"]
     copy_action = next(a for g in page.actions_of(c) for a in g
                        if a.text == "Copy to another save...")
     assert copy_action.changes and copy_action.why in ("", itemactions.NO_OTHER_STEAM)

@@ -42,6 +42,9 @@ class System:
     # when the oldest save or vault version listing it was saved (unix seconds; None: not
     # told): the game keeps no visit dates
     first_seen: int | None = None
+    #: Its place (from 1) in the playthrough's arrivals, oldest first; None for a system no
+    #: list of visits holds (only a teleporter, a base, ... says it).
+    visit: int | None = None
 
 
 def address(galaxy: int, system: tuple[int, int, int, int], planet: int = 0) -> int:
@@ -87,7 +90,8 @@ def merge(versions: Iterable[dict | None]) -> list[System]:
 
     def row(galaxy, system, time) -> dict:
         r = rows.setdefault((galaxy, system), {"planets": set(), "sources": set(),
-                                               "inferred": True, "candidates": (), "seen": None})
+                                               "inferred": True, "candidates": (), "seen": None,
+                                               "order": None})
         if time and time > 0 and (r["seen"] is None or time < r["seen"]):   # 0: not told
             r["seen"] = time
         return r
@@ -95,8 +99,11 @@ def merge(versions: Iterable[dict | None]) -> list[System]:
         time = v.get("time")
         for context, entries in v["visited"].items():
             carry = v["current"].get(context)       # the newest entry is where it is now
-            for entry in reversed(entries):
+            for back, entry in enumerate(reversed(entries)):
                 system, planets = decode(entry)
+                # arrival order: the oldest version holding it first, then its place in that
+                # version's list (oldest first); a version saved at no told time comes last
+                order = (time if time and time > 0 else float("inf"), len(entries) - 1 - back)
                 said = evidence.get(system, set())
                 inferred, candidates = False, ()
                 if len(said) == 1:
@@ -110,6 +117,8 @@ def merge(versions: Iterable[dict | None]) -> list[System]:
                     galaxies, inferred = [carry], True
                 for galaxy in galaxies:
                     r = row(galaxy, system, time)
+                    if r["order"] is None or order < r["order"]:
+                        r["order"] = order
                     r["planets"] |= set(planets)
                     r["sources"].add("visited")
                     r["inferred"] = r["inferred"] and inferred
@@ -127,6 +136,10 @@ def merge(versions: Iterable[dict | None]) -> list[System]:
     places = defaultdict(int)           # how many galaxies a system's coordinates are in
     for galaxy, system in rows:
         places[system] += 1
+    # ties (one entry in two galaxies, or the same place in two contexts' lists): galaxy order
+    arrived = sorted((k for k, r in rows.items() if r["order"] is not None),
+                     key=lambda k: (rows[k]["order"], k[0] is None, k[0] or 0, k[1]))
+    visits = {k: n for n, k in enumerate(arrived, 1)}
     out = []
     for (galaxy, system), r in rows.items():
         given = names.get(system, {})
@@ -138,7 +151,7 @@ def merge(versions: Iterable[dict | None]) -> list[System]:
         out.append(System(galaxy, system, tuple(sorted(r["planets"])),
                           tuple(s for s in SOURCES if s in r["sources"]),
                           r["inferred"] and galaxy is not None, r["candidates"], name,
-                          r["seen"]))
+                          r["seen"], visits.get((galaxy, system))))
     return sorted(out, key=lambda s: (s.galaxy is None, s.galaxy or 0, s.system))
 
 
