@@ -1,17 +1,22 @@
 """The Systems map window: one galaxy's visited systems seen from above (systemsmap), each
 a star of its colour, and the route between them in the order the player arrived, an arrow on
 each hop. Opened by Show on map on a visited system in Assets, at that system's galaxy; the one
-open already shows it instead. The wheel zooms, a drag moves, a click on a star tells it."""
+open already shows it instead. The wheel zooms, a drag moves, a click on a star tells it. A
+Shift+drag or a right-drag turns the map (across) and tilts it (up and down) to show each
+system's height, as the turn buttons and the Tilt scale do; Top view puts it back flat."""
 from __future__ import annotations
 
+import math
+import re
 import tkinter as tk
 from tkinter import ttk
 
 from .. import present, systemsmap, visited
-from .widgets import centre_over, closes_on_escape, px
+from .widgets import centre_over, closes_on_escape, px, right_buttons
 
 TITLE = "Systems map"
-HINT = "Wheel: zoom    Drag: move    Click a star: what it is"
+HINT = ("Wheel: zoom    Drag: move    Shift+drag or right-drag: turn and tilt    "
+        "Click a star: what it is    (heights drawn 4 times taller)")
 VIEWS = ((systemsmap.EXPANDED, "Expanded"), (systemsmap.REAL, "Real"))
 #: Space is dark in either theme; the stars wear the game's colours.
 SPACE = "#0b0d17"
@@ -25,6 +30,17 @@ STAR_R = 4
 PICK_R = 9
 ZOOM_STEP = 1.25
 ZOOM_MAX = 400.0
+#: Turning and tilting: a button's turn, the most tilt (seen from above at 0), and how much a
+#: drag turns or tilts per pixel, in degrees.
+TURN_STEP = 15.0
+TILT_MAX = 75.0
+DRAG_DEGREES = 0.5
+STEM = "#3a4466"
+
+
+def drag_of(press: str) -> str:
+    """The drag of a button press's sequence: "<Control-Button-1>" -> "<Control-B1-Motion>"."""
+    return re.sub(r"Button-(\d)>$", r"B\1-Motion>", press)
 
 
 def systems_of(copies, playthrough) -> list[visited.System]:
@@ -72,7 +88,9 @@ class MapWindow(tk.Toplevel):
         self.picked: tuple | None = None
         self.scale = 1.0                # pixels per map unit: set by fit()
         self.centre = (0.0, 0.0)        # the map point at the canvas's middle
+        self.turn = 0.0                 # degrees, clockwise, about the canvas's middle
         self._drag: tuple | None = None
+        self._turning: tuple | None = None
         self._moved = False
         self.data = getattr(getattr(app, "snapshot", None), "data", None)
 
@@ -90,6 +108,15 @@ class MapWindow(tk.Toplevel):
             ttk.Radiobutton(bar, text=words, value=view, variable=self.view_var,
                             command=self._relayout).pack(side="left", padx=(6, 0))
         ttk.Button(bar, text="Fit", command=self.fit).pack(side="right")
+        ttk.Button(bar, text="Top view", command=self.top_view).pack(side="right", padx=(0, 6))
+        self.tilt_var = tk.DoubleVar(value=0.0)
+        ttk.Scale(bar, from_=0.0, to=TILT_MAX, variable=self.tilt_var, length=px(self, 110),
+                  command=lambda _v: self.draw()).pack(side="right", padx=(4, 10))
+        ttk.Label(bar, text="Tilt:").pack(side="right")
+        ttk.Button(bar, text="\u27f3", width=3,
+                   command=lambda: self.turn_by(TURN_STEP)).pack(side="right", padx=(2, 10))
+        ttk.Button(bar, text="\u27f2", width=3,
+                   command=lambda: self.turn_by(-TURN_STEP)).pack(side="right")
 
         self.canvas = tk.Canvas(self, width=px(self, 760), height=px(self, 560),
                                 background=SPACE, highlightthickness=0, cursor="crosshair")
@@ -105,6 +132,15 @@ class MapWindow(tk.Toplevel):
         c.bind("<ButtonPress-1>", self._press)
         c.bind("<B1-Motion>", self._motion)
         c.bind("<ButtonRelease-1>", self._release)
+        # turning and tilting: Shift with the left button, or the right one as this computer
+        # names it (right_buttons: a Mac's differs, and Control-click is one there)
+        c.bind("<Shift-ButtonPress-1>", self._turn_press)
+        c.bind("<Shift-B1-Motion>", self._turn_motion)
+        c.bind("<Shift-ButtonRelease-1>", self._turn_release)
+        for press in right_buttons(c):
+            c.bind(press, self._turn_press)
+            c.bind(drag_of(press), self._turn_motion)
+            c.bind(press.replace("Button-", "ButtonRelease-"), self._turn_release)
         c.bind("<MouseWheel>", lambda e: self._zoom(e, 1 if e.delta > 0 else -1))
         c.bind("<Button-4>", lambda e: self._zoom(e, 1))     # X11 wheel
         c.bind("<Button-5>", lambda e: self._zoom(e, -1))
@@ -148,21 +184,60 @@ class MapWindow(tk.Toplevel):
             self.draw()
         self._tell()
 
+    def tilt(self) -> float:
+        """The tilt now, in degrees (0: seen from above)."""
+        try:
+            return min(max(float(self.tilt_var.get()), 0.0), TILT_MAX)
+        except (tk.TclError, ValueError):
+            return 0.0
+
+    def _project(self, dx: float, dy: float, z: float = 0.0) -> tuple[float, float]:
+        """A map offset from the centre (and a height) as an offset on the canvas, in map
+        units: turned about the middle, then tilted (the far side up, heights up)."""
+        t, a = math.radians(self.turn), math.radians(self.tilt())
+        u = dx * math.cos(t) - dy * math.sin(t)
+        v = dx * math.sin(t) + dy * math.cos(t)
+        return u, v * math.cos(a) - z * math.sin(a)
+
+    def _plane_offset(self, sx: float, sy: float, scale: float | None = None) \
+            -> tuple[float, float]:
+        """The map offset (on the galaxy's plane) a canvas offset of (sx, sy) pixels shows:
+        :meth:`_project` undone at height 0."""
+        scale = scale or self.scale
+        t, a = math.radians(self.turn), math.radians(self.tilt())
+        u, v = sx / scale, sy / (scale * math.cos(a))
+        return u * math.cos(t) + v * math.sin(t), -u * math.sin(t) + v * math.cos(t)
+
     def fit(self) -> None:
-        """Zoom to the galaxy's systems, the core in view."""
+        """Zoom to the galaxy's systems, the core in view, as turned and tilted now."""
         self.update_idletasks()
         w, h = max(self.canvas.winfo_width(), 50), max(self.canvas.winfo_height(), 50)
-        xs = [s.x for s in self.spots] + [0.0]
-        ys = [s.y for s in self.spots] + [0.0]
-        span = max(max(xs) - min(xs), max(ys) - min(ys), 0.02)
-        self.centre = ((max(xs) + min(xs)) / 2, (max(ys) + min(ys)) / 2)
+        shown = [self._project(s.x, s.y, s.z) for s in self.spots] + [(0.0, 0.0)]
+        us, vs = [p[0] for p in shown], [p[1] for p in shown]
+        span = max(max(us) - min(us), max(vs) - min(vs), 0.02)
+        # the map point whose projection is the middle of what is shown
+        self.centre = self._plane_offset((max(us) + min(us)) / 2, (max(vs) + min(vs)) / 2,
+                                         scale=1.0)
         self.scale = min(w, h) * 0.9 / span
         self.draw()
 
-    def _to_screen(self, x: float, y: float) -> tuple[float, float]:
+    def _to_screen(self, x: float, y: float, z: float = 0.0) -> tuple[float, float]:
         w, h = self.canvas.winfo_width(), self.canvas.winfo_height()
-        return (w / 2 + (x - self.centre[0]) * self.scale,
-                h / 2 + (y - self.centre[1]) * self.scale)
+        u, v = self._project(x - self.centre[0], y - self.centre[1], z)
+        return w / 2 + u * self.scale, h / 2 + v * self.scale
+
+    def turn_by(self, degrees: float) -> None:
+        self.turn = (self.turn + degrees) % 360.0
+        self.draw()
+
+    def set_tilt(self, degrees: float) -> None:
+        self.tilt_var.set(min(max(degrees, 0.0), TILT_MAX))
+        self.draw()
+
+    def top_view(self) -> None:
+        """Back to the map seen from above, north up: the turn and the tilt undone."""
+        self.turn = 0.0
+        self.set_tilt(0.0)
 
     def draw(self) -> None:
         c = self.canvas
@@ -173,17 +248,28 @@ class MapWindow(tk.Toplevel):
         c.create_text(cx, cy + 3 * r, text="Core", fill=CORE, anchor="n")
         width = max(1, px(self, 1.5))
         arrow = (px(self, 8), px(self, 9), px(self, 3))
+        tilted = self.tilt() > 0.0
+        if tilted:
+            # each star's height: a stem from its place on the galaxy's plane
+            for s in self.spots:
+                if s.z:
+                    bx, by = self._to_screen(s.x, s.y)
+                    sx, sy = self._to_screen(s.x, s.y, s.z)
+                    c.create_line(bx, by, sx, sy, fill=STEM, width=1)
+                    c.create_oval(bx - 1, by - 1, bx + 1, by + 1, fill=STEM, outline="")
         for a, b in self.hops:
-            ax, ay = self._to_screen(a.x, a.y)
-            bx, by = self._to_screen(b.x, b.y)
+            ax, ay = self._to_screen(a.x, a.y, a.z)
+            bx, by = self._to_screen(b.x, b.y, b.z)
             mx, my = ax + (bx - ax) * 0.6, ay + (by - ay) * 0.6
             # the arrow past the hop's middle, toward where it goes: a hop back over the same
             # pair has its own on the other side
             c.create_line(ax, ay, mx, my, fill=ROUTE, width=width, arrow="last",
                           arrowshape=arrow)
             c.create_line(mx, my, bx, by, fill=ROUTE, width=width)
-        for s in self.spots:
-            x, y = self._to_screen(s.x, s.y)
+        # the far side first, so a nearer star is drawn over a farther one
+        for s in sorted(self.spots, key=lambda s: self._project(s.x - self.centre[0],
+                                                                 s.y - self.centre[1])[1]):
+            x, y = self._to_screen(s.x, s.y, s.z)
             picked = s.key == self.picked
             rr = r * 1.6 if picked else r
             c.create_oval(x - rr, y - rr, x + rr, y + rr,
@@ -214,7 +300,8 @@ class MapWindow(tk.Toplevel):
         x0, y0, (cx, cy) = self._drag
         if abs(e.x - x0) + abs(e.y - y0) > 3:
             self._moved = True
-        self.centre = (cx - (e.x - x0) / self.scale, cy - (e.y - y0) / self.scale)
+        dx, dy = self._plane_offset(e.x - x0, e.y - y0)
+        self.centre = (cx - dx, cy - dy)
         self.draw()
 
     def _release(self, e) -> None:
@@ -226,7 +313,7 @@ class MapWindow(tk.Toplevel):
         """Tell the star nearest the canvas point (x, y), if one is near enough."""
         best, best_d = None, px(self, PICK_R)
         for s in self.spots:
-            sx, sy = self._to_screen(s.x, s.y)
+            sx, sy = self._to_screen(s.x, s.y, s.z)
             d = ((sx - x) ** 2 + (sy - y) ** 2) ** 0.5
             if d <= best_d:
                 best, best_d = s, d
@@ -239,9 +326,26 @@ class MapWindow(tk.Toplevel):
         f = ZOOM_STEP if step > 0 else 1 / ZOOM_STEP
         w, h = self.canvas.winfo_width(), self.canvas.winfo_height()
         new = min(max(self.scale * f, min(w, h) * 0.2), min(w, h) * ZOOM_MAX)
-        # the map point under the pointer stays under it
-        mx = self.centre[0] + (e.x - w / 2) / self.scale
-        my = self.centre[1] + (e.y - h / 2) / self.scale
+        # the map point under the pointer (on the galaxy's plane) stays under it
+        dx, dy = self._plane_offset(e.x - w / 2, e.y - h / 2)
+        mx, my = self.centre[0] + dx, self.centre[1] + dy
         self.scale = new
-        self.centre = (mx - (e.x - w / 2) / new, my - (e.y - h / 2) / new)
+        dx, dy = self._plane_offset(e.x - w / 2, e.y - h / 2)
+        self.centre = (mx - dx, my - dy)
         self.draw()
+
+    def _turn_press(self, e) -> str:
+        self._turning = (e.x, e.y, self.turn, self.tilt())
+        self._moved = True              # a release without Shift then picks nothing
+        return "break"                  # not a plain press: no move, no pick
+
+    def _turn_motion(self, e) -> str:
+        if self._turning is not None:
+            x0, y0, turn, tilt = self._turning
+            self.turn = (turn + (e.x - x0) * DRAG_DEGREES) % 360.0
+            self.set_tilt(tilt + (e.y - y0) * DRAG_DEGREES)
+        return "break"
+
+    def _turn_release(self, _e) -> str:
+        self._turning = None
+        return "break"

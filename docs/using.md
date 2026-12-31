@@ -73,7 +73,8 @@ Savecraft edits your No Man's Sky saves on this computer: ships, inventories, ba
 - **Ctrl+C** and **Ctrl+V** copy assets and paste them into another save.
 - **Systems visited** lists the systems your saves and vault backups remember, further back than the game's own list.
   Sort by **Visit** to read them in the order you arrived. **Show on map** draws a galaxy's
-  systems seen from above and your route between them (the wheel zooms, a drag moves).
+  systems seen from above and your route between them (the wheel zooms, a drag moves; a
+  Shift+drag or a right-drag turns and tilts it to show each system's height).
 - The **(!)** column marks something to look at. Point at it to see why.
 
 ## Inventories

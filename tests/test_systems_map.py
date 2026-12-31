@@ -142,3 +142,104 @@ def test_show_on_map_opens_the_system_s_galaxy_with_it_told(window):
     page.show_kind("beacon")
     win.update()
     assert "visit" not in _shown_ids(page.tree)
+
+
+# --- turned and tilted: each system's height -----------------------------------------------------
+
+def test_each_system_keeps_its_height_drawn_taller_than_its_true_share():
+    up, flat, down = (100, 0x40, 100, 1), (300, 0, 300, 2), (500, 0xC0, 500, 3)   # Y +64, 0, -64
+    a, b, c = systemsmap.layout(_rows(up, flat, down), 4, systemsmap.REAL)
+    assert (a.z, b.z, c.z) == (0.125, 0.0, -0.125)
+    assert systemsmap.height(0x7F) <= systemsmap.HEIGHT_SPAN
+    assert systemsmap.HEIGHT_SPAN == 4 * systemsmap.HALF_HEIGHT / systemsmap.HALF
+
+
+def _map(win, systems, view=None):
+    from nms_savecraft.gui import systemsmap as gmap
+    m = gmap.open_map(win, _rows(*systems), 4)
+    if view:
+        m.view_var.set(view)
+        m._relayout()
+    m.update()
+    return m
+
+
+def test_a_tilt_shows_heights_that_from_above_are_one_place(window):
+    win, _page = window
+    high, low = (100, 0x20, 100, 1), (100, 0xE0, 100, 2)            # one place, Y +32 and -32
+    m = _map(win, [high, low], systemsmap.REAL)
+    by = {s.visit: s for s in m.spots}
+    assert m._to_screen(by[1].x, by[1].y, by[1].z) == m._to_screen(by[2].x, by[2].y, by[2].z)
+    m.set_tilt(45)
+    (hx, hy), (lx, ly) = (m._to_screen(by[n].x, by[n].y, by[n].z) for n in (1, 2))
+    assert hx == pytest.approx(lx) and hy < ly                    # the higher one drawn above
+    m.set_tilt(500)
+    assert m.tilt() == 75.0                                       # no more than TILT_MAX
+
+
+def test_a_turn_turns_the_map_about_the_middle_and_top_view_puts_it_back(window):
+    win, _page = window
+    m = _map(win, [(0x200, 0, 0, 1)], systemsmap.REAL)            # right of the core
+    m.centre = (0.0, 0.0)
+    s = m.spots[0]
+    x0, y0 = m._to_screen(0.0, 0.0)
+    x, y = m._to_screen(s.x, s.y)
+    assert x > x0 and y == pytest.approx(y0)
+    m.turn_by(90)                                                 # clockwise: right goes down
+    x, y = m._to_screen(s.x, s.y)
+    assert x == pytest.approx(x0) and y > y0
+    m.set_tilt(30)
+    m.top_view()
+    assert (m.turn, m.tilt()) == (0.0, 0.0)
+    assert m._to_screen(s.x, s.y) == pytest.approx((x0 + (s.x * m.scale), y0))
+
+
+def test_turned_and_tilted_the_wheel_keeps_the_point_under_the_pointer(window):
+    from types import SimpleNamespace
+    win, _page = window
+    m = _map(win, [(100, 0, 100, 1), (300, 0x30, 500, 2)])
+    m.turn_by(40)
+    m.set_tilt(35)
+    w, h = m.canvas.winfo_width(), m.canvas.winfo_height()
+    e = SimpleNamespace(x=w / 2 + 37, y=h / 2 - 21)
+    dx, dy = m._plane_offset(e.x - w / 2, e.y - h / 2)
+    before = (m.centre[0] + dx, m.centre[1] + dy)                 # the plane's point there
+    m._zoom(e, 1)
+    assert m._to_screen(*before) == pytest.approx((e.x, e.y))
+
+
+def test_fit_and_a_click_on_a_star_follow_the_turn_and_the_tilt(window):
+    win, _page = window
+    m = _map(win, [(100, 0x10, 100, 1), (900, 0x60, 0xA00, 2), (0xE00, 0xD0, 400, 3)])
+    m.turn_by(120)
+    m.set_tilt(60)
+    m.fit()
+    w, h = max(m.canvas.winfo_width(), 50), max(m.canvas.winfo_height(), 50)
+    for s in m.spots:
+        x, y = m._to_screen(s.x, s.y, s.z)
+        assert -1 <= x <= w + 1 and -1 <= y <= h + 1
+    far = max(m.spots, key=lambda s: abs(s.z))
+    m.pick_at(*m._to_screen(far.x, far.y, far.z))
+    assert m.picked == far.key
+
+
+def test_a_shift_drag_turns_and_tilts_and_picks_nothing(window):
+    from types import SimpleNamespace
+    win, _page = window
+    m = _map(win, [(100, 0, 100, 1)])
+    c = m.canvas
+    from nms_savecraft.gui import systemsmap as gmap
+    from nms_savecraft.gui.widgets import right_buttons
+    rights = right_buttons(c)                                     # the right button, as named here
+    for seq in ("<Shift-ButtonPress-1>", "<Shift-B1-Motion>", *rights,
+                *(gmap.drag_of(r) for r in rights)):
+        assert c.bind(seq)                                        # bound
+    assert gmap.drag_of("<Control-Button-1>") == "<Control-B1-Motion>"
+    centre = m.centre
+    m._turn_press(SimpleNamespace(x=100, y=100))
+    m._turn_motion(SimpleNamespace(x=160, y=140))                 # 60 px across, 40 down
+    assert m.turn == pytest.approx(60 * 0.5) and m.tilt() == pytest.approx(40 * 0.5)
+    assert m.centre == centre                                     # a turn, not a move
+    m._turn_release(SimpleNamespace(x=160, y=140))
+    m._release(SimpleNamespace(x=160, y=140))                     # Shift let go first
+    assert m.picked is None

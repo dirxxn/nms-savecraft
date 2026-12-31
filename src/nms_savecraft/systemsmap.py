@@ -7,6 +7,10 @@ one dot, and most of a player's systems are such groups: where they arrived, a p
 system, their bases. The "expanded" view keeps each group at its true place and spreads its
 systems around it, so each one and the route between them can be told apart; the "real" view
 puts each system at its true place.
+
+Each system also keeps its height (Y), for a map turned and tilted: a galaxy is nearly flat (Y
+spans a sixteenth of X's width), so heights are drawn :data:`HEIGHT_SPAN` high at most, four
+times their true share, or they could not be told apart.
 """
 from __future__ import annotations
 
@@ -28,6 +32,10 @@ GROUP_REGIONS = 64
 MIN_SPREAD = 0.03
 REGION_SPREAD = 0.03
 GOLDEN_ANGLE = math.pi * (3 - math.sqrt(5))
+#: Half the height range on Y, in regions, and the height it is drawn at, in map units (the
+#: galaxy is 2 wide: a true share would be 0x80 / 0x800 = 0.0625).
+HALF_HEIGHT = 0x80
+HEIGHT_SPAN = 0.25
 
 
 @dataclass(frozen=True)
@@ -40,6 +48,7 @@ class Spot:
     visit: int | None                   # visited.System.visit
     name: str
     star: str                           # systemgen's star type: "Yellow", "Red", ...
+    z: float = 0.0                      # height, map units, up; HEIGHT_SPAN at the top
 
 
 def signed(v: int, bits: int) -> int:
@@ -68,7 +77,13 @@ def layout(rows: Iterable[visited.System], galaxy: int, view: str = EXPANDED) ->
     else:
         places = _expanded(where)
     return [Spot((r.galaxy, r.system), *places[(r.galaxy, r.system)], r.visit, r.name,
-                 star_of(galaxy, r.system)) for r in rows]
+                 star_of(galaxy, r.system), height(where[(r.galaxy, r.system)][1]))
+            for r in rows]
+
+
+def height(y_regions: int) -> float:
+    """A system's height on the map, from its Y in signed regions (up is positive)."""
+    return y_regions / HALF_HEIGHT * HEIGHT_SPAN
 
 
 def _expanded(where: dict[tuple, tuple[int, int, int]]) -> dict[tuple, tuple[float, float]]:
